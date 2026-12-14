@@ -12,6 +12,16 @@ import rclpy
 from rclpy.node import Node
 import serial
 from std_msgs.msg import String
+import glob
+
+# Used only if no Arduino appears under /dev/serial/by-id.
+FALLBACK_PORT = '/dev/ttyACM1'
+
+
+def find_mega_port():
+    """Return the Arduino Mega's stable by-id path, else FALLBACK_PORT."""
+    matches = sorted(glob.glob('/dev/serial/by-id/usb-Arduino*'))
+    return matches[0] if matches else FALLBACK_PORT
 
 
 class SerialNode(Node):
@@ -20,11 +30,14 @@ class SerialNode(Node):
         self.ui = ui
         self.gui_node = gui_node  # Reference to call gui_node.reset_ui()
 
-        # Connect to Arduino Mega serial port.
-        # Update port if needed: '/dev/ttyUSB0' or 'COM3' on Windows.
+        # Connect to the Arduino Mega. /dev/ttyACM* numbers change whenever
+        # boards are replugged (and the OpenRB also shows up as ttyACM*), so
+        # find the Mega by its stable /dev/serial/by-id name instead. Falls
+        # back to FALLBACK_PORT if no Arduino is listed there.
+        port = find_mega_port()
         try:
-            self.serial_port = serial.Serial('/dev/ttyACM0', 115200, timeout=1.0)
-            self.get_logger().info("Serial port opened: /dev/ttyACM0")
+            self.serial_port = serial.Serial(port, 115200, timeout=1.0)
+            self.get_logger().info(f"Serial port opened: {port}")
         except serial.SerialException as e:
             self.get_logger().error(f"Failed to open serial port: {e}")
             self.serial_port = None

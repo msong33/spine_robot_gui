@@ -7,10 +7,14 @@
 //   DONE_PIN (pin 5) -> Mega pin 52 (donePin)
 //
 // Signaling protocol:
-//   SYNC_PIN idles LOW. The Mega sends a HIGH pulse to command one move,
-//   and the width of that pulse selects the direction:
-//     short pulse (~100ms) -> Extend:   rotate 360deg CW
-//     long  pulse (~500ms) -> Contract: rotate 360deg CCW
+//   SYNC_PIN idles LOW. The Mega sends a HIGH pulse to command one move.
+//   The pulse width encodes BOTH direction and angle:
+//     extend  (CW):  width = PULSE_EXTEND_BASE_MS   + degrees  (201..560 ms)
+//     contract(CCW): width = PULSE_CONTRACT_BASE_MS + degrees  (701..1060 ms)
+//   A full screw step is degrees = MOVE_DEGREES (360). A trailing partial
+//   drive cycle sends fewer degrees so the screw stops on a fraction of a
+//   step. width < PULSE_SPLIT_MS is the extend band, else contract; the base
+//   for that band is subtracted back off to recover the angle.
 //
 //   The move begins on the falling edge, once the width is known.
 //   Each command moves relative to current position, so the same
@@ -30,20 +34,20 @@ const int SYNC_PIN    = 3;   // Input: signal from Arduino Mega
 const int DONE_PIN    = 5;   // Output: pulse HIGH when move complete
 
 const float TOLERANCE        = 2.0;     // Degrees within which target is reached
-const float MOVE_DEGREES     = 360.0;   // Degrees to move per command
+const float MOVE_DEGREES     = 360.0;   // Degrees in one full screw step
 
-// Stall protection, sized for the XL330 on this joint. The XL330 stalls
-// around 1500mA, and a normal unobstructed 360deg move peaks near 390mA,
-// so this sits well above normal travel but well below a hard stall.
-// Raise it if free moves start tripping; lower it to catch binds sooner.
-const float MY_CURRENT_LIMIT = 800.0;   // mA, compared as magnitude
+const float MY_CURRENT_LIMIT = 760.0;   // mA, compared as magnitude
 
 const unsigned long MOVE_TIMEOUT_MS = 5000;  // A 360deg move takes ~800ms
 
-// Sync pulse classification. The Mega sends 100ms to extend and 500ms to
-// contract, so the split sits halfway between with wide margin either side.
-const unsigned long PULSE_SPLIT_MS = 300;   // Below = extend, at/above = contract
-const unsigned long PULSE_MAX_MS   = 3000;  // Longer than this = stuck line, ignore
+// Sync pulse decoding. The Mega sends a HIGH pulse whose width is:
+//   extend:   PULSE_EXTEND_BASE_MS   + degrees   (201..560 ms for 1..360)
+//   contract: PULSE_CONTRACT_BASE_MS + degrees   (701..1060 ms for 1..360)
+// The bands do not overlap; PULSE_SPLIT_MS sits in the gap between them.
+const unsigned long PULSE_EXTEND_BASE_MS   = 200;
+const unsigned long PULSE_CONTRACT_BASE_MS = 700;
+const unsigned long PULSE_SPLIT_MS         = 630;   // Below = extend band, at/above = contract band
+const unsigned long PULSE_MAX_MS           = 1500;  // Longer than any real command = stuck line, ignore
 
 const unsigned long SERIAL_WAIT_MS = 3000;  // Max wait for a USB serial monitor
 
@@ -143,10 +147,11 @@ void moveRelative(float degrees) {
 
 // ---- Main loop ----
 //
-// SYNC_PIN idles LOW. A HIGH pulse commands one move and the width of
-// that pulse selects the direction:
-//   short pulse (< PULSE_SPLIT_MS) -> extend   (CW  +360deg)
-//   long  pulse (>= PULSE_SPLIT_MS) -> contract (CCW -360deg)
+// SYNC_PIN idles LOW. A HIGH pulse commands one move; its width carries both
+// the direction and the angle:
+//   width < PULSE_SPLIT_MS  -> extend   (CW),  degrees = width - PULSE_EXTEND_BASE_MS
+//   width >= PULSE_SPLIT_MS -> contract (CCW), degrees = width - PULSE_CONTRACT_BASE_MS
+// degrees is clamped to 1..MOVE_DEGREES to absorb noise and timing slop.
 //
 // The move starts on the falling edge, once the full width is known.
 // Measuring width instead of reading a resting level means the line is
@@ -177,13 +182,23 @@ void loop() {
   }
   unsigned long width = millis() - start;
 
+  // Recover direction and angle from the pulse width.
+  int   dir;
+  float degrees;
   if (width < PULSE_SPLIT_MS) {
-    DEBUG_SERIAL.print(width);
-    DEBUG_SERIAL.println("ms pulse -> Extending +360deg CW");
-    moveRelative(MOVE_DEGREES);
+    dir     = 1;   // extend, CW
+    degrees = (float)((long)width - (long)PULSE_EXTEND_BASE_MS);
   } else {
-    DEBUG_SERIAL.print(width);
-    DEBUG_SERIAL.println("ms pulse -> Contracting -360deg CCW");
-    moveRelative(-MOVE_DEGREES);
+    dir     = -1;  // contract, CCW
+    degrees = (float)((long)width - (long)PULSE_CONTRACT_BASE_MS);
   }
+  if (degrees < 1.0)          degrees = 1.0;
+  if (degrees > MOVE_DEGREES) degrees = MOVE_DEGREES;
+
+  DEBUG_SERIAL.print(width);
+  DEBUG_SERIAL.print("ms pulse -> ");
+  DEBUG_SERIAL.print(dir > 0 ? "Extending +" : "Contracting -");
+  DEBUG_SERIAL.print(degrees);
+  DEBUG_SERIAL.println(dir > 0 ? "deg CW" : "deg CCW");
+  moveRelative(dir * degrees);
 }
